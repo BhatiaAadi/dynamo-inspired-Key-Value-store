@@ -38,7 +38,7 @@ def trial(cluster, key, r, w, k, seed):
     [t.join() for t in ts]
     # Every attempted put was stored at least at its coordinator (no rollback), so the
     # true sibling set is the maximal elements of all attempted versions.
-    truth = reconcile([base.version] + [p.version for _, p in out])
+    truth = reconcile([base.version] + [p.version for _, p in out if p.version is not None])
     reader = KVClient(cluster.addrs, client_id=f"reader-{seed}", seed=seed + 7)
     rg = reader.get(key, r=r)
     for cl in [setup, reader, *writers]:

@@ -28,6 +28,7 @@ from common import BASE_MS, JITTER_MS, QUORUMS, RESULTS, TIMEOUT_MS, write_csv
 from kvstore import policy
 from kvstore.client import KVClient
 from kvstore.cluster import LocalCluster
+from kvstore.vclock import merge
 
 SIDES = {"minority": ["n1"], "majority": ["n2", "n3"]}
 
@@ -41,7 +42,7 @@ def side_ops(client, key, side, prefix, ctx, r, w, ops, trial_id, rows):
         rows.append(dict(R=r, W=w, trial=trial_id, side=side, op="get", ok=int(g.ok),
                          latency_ms=round(g.latency_ms, 3)))
         if g.ok:
-            ctx = ctx.union(g.context)
+            ctx = merge(ctx, g.context)
             current, _ = policy.resolve(g.versions)
             view |= policy.as_set(current)
         item = f"{prefix}{i}"
@@ -52,7 +53,7 @@ def side_ops(client, key, side, prefix, ctx, r, w, ops, trial_id, rows):
                          latency_ms=round(p.latency_ms, 3)))
         if p.ok:
             acked.add(item)
-            ctx = p.history
+            ctx = p.clock
     return attempted, acked
 
 

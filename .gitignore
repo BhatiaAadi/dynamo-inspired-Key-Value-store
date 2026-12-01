@@ -6,3 +6,10 @@ __pycache__/
 logs/
 .DS_Store
 cluster.json
+slides/*.aux
+slides/*.log
+slides/*.nav
+slides/*.out
+slides/*.snm
+slides/*.toc
+dynamo-kv-store.zip

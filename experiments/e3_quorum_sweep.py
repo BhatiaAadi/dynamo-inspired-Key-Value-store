@@ -17,6 +17,7 @@ from common import BASE_MS, JITTER_MS, QUORUMS, RESULTS, TIMEOUT_MS, write_csv
 
 from kvstore.client import KVClient
 from kvstore.cluster import LocalCluster
+from kvstore.vclock import covers
 
 KEYS = [f"e3-{i}" for i in range(5)]
 
@@ -38,7 +39,7 @@ def run_setting(cluster, r, w, duration_s, readers):
             seq += 1
             with lock:
                 last = acked.get(key)
-            p = c.put(key, f"s{seq}", context=last.history if last else None, w=w)
+            p = c.put(key, f"s{seq}", context=last.clock if last else None, w=w)
             if p.ok:
                 with lock:
                     acked[key] = p.version
@@ -57,7 +58,7 @@ def run_setting(cluster, r, w, duration_s, readers):
             g = c.get(key, r=r)
             stale = ""
             if g.ok and expected is not None:
-                stale = int(not any(v.history.contains(expected.dot) for v in g.versions))
+                stale = int(not any(covers(v.clock, expected.dot) for v in g.versions))
             with rows_lock:
                 rows.append(dict(R=r, W=w, op="get", ok=int(g.ok), latency_ms=round(g.latency_ms, 3), stale=stale))
             time.sleep(0.002)

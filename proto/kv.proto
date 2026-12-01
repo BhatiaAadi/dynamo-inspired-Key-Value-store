@@ -2,25 +2,19 @@ syntax = "proto3";
 
 package kv;
 
-// A set of dots (writes), per actor: the counters 1..base plus the listed extras.
-// This is an exact causal history; see docs/DESIGN_DECISIONS.md (D3).
-message ActorDots {
-  uint64 base = 1;
-  repeated uint64 extras = 2;
-}
-
-message DotSet {
-  map<string, ActorDots> actors = 1;
+// A vector clock: node id -> logical time. At most one entry per node (size <= N = 3).
+message VectorClock {
+  map<string, uint64> entries = 1;
 }
 
 // One stored version of a key. A key may hold several concurrent versions (siblings).
-// (actor, counter) is the version's dot: which client session wrote it, and that session's
-// n-th write to this key. seen is the exact set of writes the writer had read beforehand.
-// Version A supersedes B iff B's dot is in A.seen.
+// (node, counter) is the version's dot: the event that created it, i.e. the coordinating
+// node and its logical time at that moment. context is the vector clock the client had read
+// before writing. Version A supersedes B iff A.context[B.node] >= B.counter.
 message Version {
   string value = 1;
-  DotSet seen = 2;
-  string actor = 3;
+  VectorClock context = 2;
+  string node = 3;
   uint64 counter = 4;
 }
 
@@ -41,22 +35,24 @@ message GetRequest {
 message GetResponse {
   bool ok = 1;                 // false when fewer than R replicas answered before the deadline
   repeated Version versions = 2; // all concurrent versions found; >1 means a conflict
-  DotSet context = 3;          // union of the returned versions' histories; pass back on the next put
+  VectorClock context = 3;     // merge of the returned versions' clocks; pass back on the next put
   uint32 replies = 4;          // replicas (incl. coordinator) that answered before returning
   string error = 5;
 }
 
 message PutRequest {
   string key = 1;
-  Version version = 2;     // the new version (value, seen, dot), built by the client library
-  uint32 w = 3;            // write quorum chosen by the client for this request
-  string client_id = 4;
+  string value = 2;
+  VectorClock context = 3; // clock from the client's earlier get: what this write is based on
+  uint32 w = 4;            // write quorum chosen by the client for this request
+  string client_id = 5;
 }
 
 message PutResponse {
   bool ok = 1;          // false when fewer than W replicas acknowledged before the deadline
   uint32 acks = 2;      // acknowledgements received (incl. coordinator's local write)
   string error = 3;
+  Version version = 4;  // the version the coordinator created (its dot and context)
 }
 
 // ---------------------------------------------------------------------------
@@ -142,6 +138,7 @@ message InspectRequest {
 message InspectResponse {
   string node_id = 1;
   repeated Version versions = 2;
+  VectorClock node_clock = 3;   // this node's own vector clock
 }
 
 message ResetRequest {}

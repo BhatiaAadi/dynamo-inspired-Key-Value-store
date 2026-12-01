@@ -36,10 +36,18 @@ def _opts(args):
     return pos, kw
 
 
+def _clk(c):
+    return "{" + ", ".join(f"{k}:{c[k]}" for k in sorted(c)) + "}"
+
+
+def _dot(v):
+    return f"{v.node}#{v.counter}" if v else "?"
+
+
 def _fmt_versions(vs):
     if not vs:
         return "  (no value)"
-    return "\n".join(f"  [{i}] {v.value!r}  written-by={v.actor}#{v.counter}  had-seen={v.seen}" for i, v in enumerate(vs))
+    return "\n".join(f"  [{i}] {v.value!r}  event={v.node}#{v.counter}  context={_clk(v.context)}  clock={_clk(v.clock)}" for i, v in enumerate(vs))
 
 
 def main():
@@ -74,14 +82,14 @@ def main():
             elif cmd == "put":
                 p = c.put(pos[0], pos[1], context=ctx.get(pos[0]), w=kw.get("w", 2), node=kw.get("node"))
                 if p.ok:
-                    ctx[pos[0]] = p.history
-                print(f"{'ok' if p.ok else 'FAILED: ' + p.error} via {p.node}, acks={p.acks}, write={p.version.actor}#{p.version.counter}, {p.latency_ms:.1f} ms")
+                    ctx[pos[0]] = p.clock
+                print(f"{'ok' if p.ok else 'FAILED: ' + p.error} via {p.node}, acks={p.acks}, version={_dot(p.version)}, {p.latency_ms:.1f} ms")
             elif cmd == "add":
                 g, p = c.add(pos[0], pos[1], r=kw.get("r", 2), w=kw.get("w", 2), node=kw.get("node"))
                 if p is None:
                     print(f"FAILED read: {g.error}")
                 else:
-                    print(f"{'ok' if p.ok else 'FAILED: ' + p.error} via {p.node}, acks={p.acks}, write={p.version.actor}#{p.version.counter}")
+                    print(f"{'ok' if p.ok else 'FAILED: ' + p.error} via {p.node}, acks={p.acks}, version={_dot(p.version)}")
             elif cmd == "resolve":
                 g, p, val = c.reconcile(pos[0], r=kw.get("r", 2), w=kw.get("w", 2), node=kw.get("node"))
                 if not g.ok:
@@ -109,8 +117,9 @@ def main():
                 cluster_admin_delay(addrs, base, jit)
                 print(f"delay set to {base} ms + U(0, {jit}) ms")
             elif cmd == "inspect":
-                for nid, vs in cluster_admin_inspect(addrs, pos[0]).items():
-                    print(f"{nid}:\n{_fmt_versions(vs)}")
+                versions, clocks = cluster_admin_inspect(addrs, pos[0], with_clocks=True)
+                for nid, vs in versions.items():
+                    print(f"{nid} (node clock {_clk(clocks[nid])}):\n{_fmt_versions(vs)}")
             else:
                 print("unknown command; type 'help'")
         except (IndexError, ValueError) as e:

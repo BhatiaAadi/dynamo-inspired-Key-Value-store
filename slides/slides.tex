@@ -1,0 +1,412 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,calc,fit}
+
+% ------------------------------------------------------------------ look
+\definecolor{ink}{HTML}{1F1F1E}
+\definecolor{muted}{HTML}{5C5B57}
+\definecolor{accent}{HTML}{2A78D6}
+\definecolor{accentdark}{HTML}{1C5CAB}
+\definecolor{orange}{HTML}{EB6834}
+\definecolor{good}{HTML}{0F8A5F}
+\definecolor{bad}{HTML}{C0392B}
+\definecolor{soft}{HTML}{EEF5FD}
+\definecolor{softorange}{HTML}{FDEFE8}
+\definecolor{softgood}{HTML}{E3F4EC}
+\definecolor{softbad}{HTML}{FBE7E5}
+
+\setbeamercolor{normal text}{fg=ink,bg=white}
+\setbeamercolor{frametitle}{fg=ink}
+\setbeamercolor{structure}{fg=accent}
+\setbeamercolor{itemize item}{fg=accent}
+\setbeamercolor{itemize subitem}{fg=muted}
+\setbeamercolor{enumerate item}{fg=accent}
+\setbeamerfont{frametitle}{size=\Large,series=\bfseries}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{itemize items}{\small$\bullet$}
+\setbeamertemplate{itemize subitem}{\scriptsize--}
+\setbeamertemplate{frametitle}{%
+  \vskip0.5em\insertframetitle\par
+  \vskip0.1em{\color{accent}\rule{2.2em}{2pt}}}
+\setbeamertemplate{footline}{%
+  \hbox to\paperwidth{\hskip1.2em{\tiny\color{muted}Dynamo-Inspired Store with Configurable Consistency}\hfill
+  {\tiny\color{muted}\insertframenumber\,/\,\inserttotalframenumber}\hskip1.2em}\vskip0.6em}
+\setlength{\leftmargini}{1.1em}
+
+\newcommand{\why}[1]{{\color{muted}#1}}
+\newcommand{\hl}[1]{{\color{accentdark}\textbf{#1}}}
+\newcommand{\good}[1]{{\color{good}\textbf{#1}}}
+\newcommand{\bad}[1]{{\color{bad}\textbf{#1}}}
+% callout box: #1 fill, #2 border, #3 content
+\newcommand{\callout}[3]{%
+  \begin{tikzpicture}\node[fill=#1,draw=#2,rounded corners=3pt,line width=0.6pt,
+    text width=\dimexpr\linewidth-14pt\relax,align=flush left,inner sep=6pt]{#3};\end{tikzpicture}}
+
+\tikzset{
+  node box/.style={draw=accent,fill=soft,rounded corners=3pt,minimum width=1.1cm,minimum height=0.65cm,font=\small\bfseries},
+  client box/.style={draw=muted,fill=white,rounded corners=3pt,minimum width=1.2cm,minimum height=0.55cm,font=\small},
+  arr/.style={-{Stealth[length=2mm]},thick,color=muted},
+  ok/.style={fill=softgood,draw=white,line width=1.5pt,minimum size=0.78cm,font=\large\bfseries,text=good},
+  no/.style={fill=softbad,draw=white,line width=1.5pt,minimum size=0.78cm,font=\large\bfseries,text=bad},
+}
+\newcommand{\yes}{$\checkmark$}
+\newcommand{\nope}{$\times$}
+
+\begin{document}
+
+% ================================================================== 1. Title
+\begin{frame}[plain]
+  \vfill
+  {\LARGE\bfseries Dynamo-Inspired Store with\\[0.15em] Configurable Consistency\par}
+  \vskip0.5em{\color{accent}\rule{3em}{3pt}}
+  \vskip0.8em{\large\color{muted}A replicated key-value store where the client chooses\\ the consistency it needs\par}
+  \vskip2.2em
+  \begin{tabular}{@{}l@{\hspace{2.5em}}l@{}}
+    \textbf{Aaditya Bhatia} & {\color{muted}2023114012}\\[0.35em]
+    \textbf{Krishak Aneja}  & {\color{muted}2023101106}\\
+  \end{tabular}
+  \vskip2em
+  {\small\color{muted}Distributed Systems --- Course Project}
+  \vfill
+\end{frame}
+
+% ================================================================== 2. What we built
+\begin{frame}{What we built}
+\begin{columns}[T]
+\column{0.56\textwidth}
+\begin{itemize}\setlength\itemsep{0.7em}
+  \item \hl{Problem:} one server is a single point of failure, so we keep \hl{3 copies} (replicas) of every key.
+  \item Copies can \hl{disagree}: writes arrive at different times, and networks split.
+  \item The \hl{client chooses, per request}, how many replicas to wait for:
+        \textbf{R} for reads, \textbf{W} for writes. This trades consistency against availability.
+  \item \hl{Conflicting writes are never discarded}: the store returns every version, and the client merges them with a declared rule.
+  \item We \hl{measure} these trade-offs under concurrent writes and network partitions.
+\end{itemize}
+\column{0.4\textwidth}
+\centering
+\vskip0.3em
+\begin{tikzpicture}
+  \node[client box] (c) at (0,0) {client};
+  \node[node box] (n1) at (-1.6,-1.7) {n1};
+  \node[node box] (n2) at (0,-1.7) {n2};
+  \node[node box] (n3) at (1.6,-1.7) {n3};
+  \draw[arr] (c) -- node[right,font=\scriptsize,color=muted] {put(key, value, \textbf{W})} (n2);
+  \draw[arr,dashed] (n2) -- (n1);
+  \draw[arr,dashed] (n2) -- (n3);
+  \node[font=\scriptsize,color=muted] at (0,-2.45) {every node holds every key};
+\end{tikzpicture}
+\vskip1.4em
+\callout{softorange}{orange!60}{\small\textbf{Running example: a shopping cart.}\\
+Users add items, and an added item must never disappear.}
+\end{columns}
+\end{frame}
+
+% ================================================================== 3. Quorums
+\begin{frame}{Background: quorums (N, R, W)}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\begin{itemize}\setlength\itemsep{0.6em}
+  \item \textbf{N = 3}: replicas per key.
+  \item \textbf{W}: a write succeeds once \textbf{W} replicas confirm it.\\
+        \why{\small It is sent to all 3; W is how many replies we wait for.}
+  \item \textbf{R}: a read returns once \textbf{R} replicas answer.
+  \item \hl{Stale read}: a read that misses a write already reported as successful.
+\end{itemize}
+\vskip0.8em
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & \textbf{R, W = 1} & \textbf{R, W = 3}\\\midrule
+Speed & fast (own copy) & wait for the slowest\\
+Risk  & stale reads & fails if any replica is down\\\bottomrule
+\end{tabular}
+\column{0.46\textwidth}
+\centering
+\vskip0.4em
+\begin{tikzpicture}[x=1.4cm]
+  \foreach \i/\n in {0/n1,1/n2,2/n3} \node[node box] (r\i) at (\i,0) {\n};
+  \node[draw=orange,very thick,rounded corners=4pt,fit=(r0)(r1),inner sep=4pt,label={[orange,font=\small\bfseries]above:write, W = 2}] {};
+  \node[draw=accent,very thick,dashed,rounded corners=4pt,fit=(r1)(r2),inner sep=8pt,label={[accent,font=\small\bfseries]below:read, R = 2}] {};
+\end{tikzpicture}
+\vskip1.2em
+\callout{soft}{accent!50}{\centering\textbf{R + W $>$ N} $\Rightarrow$ every read set overlaps every write set\\[0.25em]
+\small(any 2 of 3 and any 2 of 3 share a node)\\[0.25em]
+$\Rightarrow$ \good{no stale reads}}
+\end{columns}
+\end{frame}
+
+% ================================================================== 4. Partitions & concurrency
+\begin{frame}{Background: partitions and concurrent writes}
+\begin{columns}[T]
+\column{0.52\textwidth}
+\begin{itemize}\setlength\itemsep{0.7em}
+  \item \hl{Network partition}: nodes split into groups that cannot talk, but \textbf{every node keeps running}, so both sides keep accepting writes.
+  \item \hl{CAP}: during a partition you choose \textbf{consistency} (refuse requests) or \textbf{availability} (accept them and diverge).
+  \item \hl{Concurrent writes}: neither writer had \emph{read} the other's write, so neither replaces the other. That is a \textbf{conflict}.
+  \item Concurrency is about \emph{who had read what}, not clock time.
+\end{itemize}
+\column{0.44\textwidth}
+\centering
+\begin{tikzpicture}
+  \node[font=\scriptsize\bfseries,color=muted] at (0,1.2) {minority};
+  \node[font=\scriptsize\bfseries,color=muted] at (3.0,1.2) {majority};
+  \node[node box] (n1) at (0,0.3) {n1};
+  \node[node box] (n2) at (2.4,0.3) {n2};
+  \node[node box] (n3) at (3.6,0.3) {n3};
+  \draw[thick,color=muted] (n2) -- (n3);
+  \draw[bad,very thick,dashed] (1.2,1.3) -- (1.2,-1.6);
+  \node[bad,font=\scriptsize,fill=white] at (1.2,1.5) {partition};
+  \node[client box] (cl) at (0,-1.1) {client A};
+  \node[client box] (cr) at (3.0,-1.1) {client B};
+  \draw[arr] (cl) -- (n1); \draw[arr] (cr) -- (n2);
+  \node[font=\scriptsize] at (0,-1.75) {cart += eggs};
+  \node[font=\scriptsize] at (3.0,-1.75) {cart += bread};
+\end{tikzpicture}
+\vskip0.9em
+\callout{softorange}{orange!60}{\small After healing there are two versions, \texttt{\{milk, eggs\}} and \texttt{\{milk, bread\}}. Which is right? \textbf{Both}, so the store must keep both.}
+\end{columns}
+\end{frame}
+
+% ================================================================== 5. Design: architecture
+\begin{frame}{Design 1: architecture and request path}
+\begin{columns}[T]
+\column{0.55\textwidth}
+\small
+\begin{itemize}\setlength\itemsep{0.55em}
+  \item \textbf{3 nodes, each a full replica; any node can coordinate}\\
+        \why{Exactly ``3 replicas per key''.}
+  \item \textbf{R and W are fields of every request}\\
+        \why{Quorums change per call, with no redeploy.}
+  \item \textbf{Strict quorums}: only the key's real replicas count\\
+        \why{Stand-in replicas would hide the availability cost we measure.}
+  \item \textbf{The coordinator stores locally first and never rolls back}
+\end{itemize}
+\column{0.42\textwidth}
+\centering
+\begin{tikzpicture}
+  \node[client box] (c) at (0,0) {client};
+  \node[node box,minimum width=2.4cm] (co) at (0,-1.3) {n2 (coordinator)};
+  \node[node box] (a) at (-1.3,-2.7) {n1};
+  \node[node box] (b) at (1.3,-2.7) {n3};
+  \draw[arr] (c) -- node[right,font=\scriptsize] {put, W = 2} (co);
+  \draw[arr] ($(co.south west)+(0.3,0)$) -- (a.north);
+  \draw[arr] ($(co.south east)+(-0.3,0)$) -- (b.north);
+  \draw[-{Stealth[length=2mm]},thick,good] (a.east) to[bend right=30] node[below right,font=\scriptsize,pos=0.5] {ack} (co.south);
+\end{tikzpicture}
+\vskip0.6em
+\begin{minipage}{0.95\linewidth}\scriptsize
+\begin{enumerate}\setlength\itemsep{0.1em}
+  \item Store locally (1 ack).
+  \item Send the write to the other 2 replicas.
+  \item n1's ack arrives: 2 $\geq$ W, so reply \good{success}.
+  \item n3's copy keeps arriving in the background.
+\end{enumerate}
+\end{minipage}
+\end{columns}
+\end{frame}
+
+% ================================================================== 6. Design: versions
+\begin{frame}{Design 2: detecting conflicts with vector clocks}
+\begin{columns}[T]
+\column{0.53\textwidth}
+\small
+\begin{itemize}\setlength\itemsep{0.3em}
+  \item \hl{Each node keeps a size-3 vector clock} $\langle$n1, n2, n3$\rangle$: its local view of global time. A write ticks the coordinator's entry; receiving versions merges clocks.
+  \item \hl{Every version is stamped} with a size-3 clock: what its writer had read, plus its own event.
+\end{itemize}
+\vskip0.2em
+\callout{soft}{accent!50}{\centering $V_A \leq V_B$ in every entry $\Rightarrow$ A is older: \textbf{replace}\\
+otherwise A and B are concurrent: \textbf{keep both}}
+\vskip0.3em
+\textbf{Pitfall:} two clients writing \emph{through the same node} from one read get \texttt{\{n2:2\}} and \texttt{\{n2:3\}}, which look ordered, so one write is lost.\\[0.2em]
+\textbf{Fix:} each version records its \emph{creating event}; B is older only if A's writer had read it (\emph{dotted version vector}, as in Riak). Still size 3.
+\column{0.43\textwidth}
+\centering\small
+\textbf{The cart during a partition}\\[0.6em]
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{@{}lll@{}}
+\toprule
+event & value & vector clock\\\midrule
+\texttt{n2\#1} & milk & \texttt{\{n2:1\}}\\
+\texttt{n1\#1} & milk, eggs & \texttt{\{n1:1, n2:1\}}\\
+\texttt{n1\#2} & milk, eggs, jam & \texttt{\{n1:2, n2:1\}}\\
+\texttt{n2\#2} & milk, bread & \texttt{\{n2:2\}}\\\bottomrule
+\end{tabular}
+\vskip0.8em
+\begin{itemize}\setlength\itemsep{0.3em}
+  \item \texttt{\{n1:2, n2:1\}} $\geq$ \texttt{\{n1:1, n2:1\}}: jam's version replaces eggs'.
+  \item \texttt{\{n1:2, n2:1\}} vs \texttt{\{n2:2\}}: each is bigger somewhere, so they are \hl{concurrent: 2 siblings}.
+  \item The merge is written back as \texttt{\{n1:3, n2:2\}}, which is $\geq$ both.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% ================================================================== 7. Design: resolution
+\begin{frame}{Design 3: resolving conflicts and converging}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\small
+\textbf{Declared rule: set union, applied by the client}
+\begin{enumerate}\setlength\itemsep{0.25em}
+  \item A read returns \textbf{all} siblings.
+  \item The client merges them:\\
+        \texttt{\{milk,eggs,jam\}} $\cup$ \texttt{\{milk,bread\}} $=$ \texttt{\{bread,eggs,jam,milk\}}
+  \item It writes the merge back. It has \emph{seen} every sibling, so it replaces them all.
+\end{enumerate}
+\vskip0.3em
+\textbf{Why not last-writer-wins?}
+\begin{itemize}\setlength\itemsep{0.1em}
+  \item Union \good{never loses an acknowledged write}; LWW drops one side.
+  \item Union is order-independent: a \hl{precise, testable prediction}.
+  \item Cost: a deleted item could come back.
+\end{itemize}
+\column{0.46\textwidth}
+\small
+\textbf{How replicas converge after healing}
+\begin{itemize}\setlength\itemsep{0.4em}
+  \item \hl{Read repair}: a read that finds lagging replicas sends them the missing versions.
+  \item \hl{Anti-entropy}: every 0.5--1\,s, each node pulls all data from its peers.\\
+        \why{It covers keys nobody reads, so we test the store, not our reads.}
+\end{itemize}
+\vskip0.8em
+\callout{softorange}{orange!60}{\textbf{Prediction to verify after healing:}\\
+final value $=$ base $\cup$ every item, from either side, whose write reached a replica.}
+\end{columns}
+\end{frame}
+
+% ================================================================== 8. Setup & experiments
+\begin{frame}{Experimental setup and the three experiments}
+\begin{columns}[T]
+\column{0.38\textwidth}
+\small
+\textbf{Setup}
+\begin{itemize}\setlength\itemsep{0.3em}
+  \item 3 node processes on one machine.
+  \item \hl{Partitions}: nodes drop all messages across the cut; both sides stay up and writable.
+  \item \hl{Network delay}: 5 ms + random 0--20 ms per message, so replicas visibly lag.
+  \item \textbf{Available}: finished within 300 ms.
+  \item \textbf{Stale}: missed the last write acknowledged before the read began.
+\end{itemize}
+\column{0.6\textwidth}
+\small
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}>{\bfseries}p{0.55cm}>{\raggedright\arraybackslash}p{4.3cm}>{\raggedright\arraybackslash}p{2.6cm}@{}}
+\toprule
+ & What we do & What we measure\\\midrule
+E1 & $K$ clients write one key at the same instant. 30 trials per (R, W), plus $K$ = 1 to 16. & conflicts that exist vs conflicts a read returns\\
+E2 & Partition \{n1\} $\mid$ \{n2, n3\}; both sides add items at once; heal, merge, verify. 45 trials. & availability per side; does the rule hold?\\
+E3 & 1 writer + 4 readers, 8 s for each of the 9 (R, W) settings. & stale-read rate; latency (p50, p99)\\\bottomrule
+\end{tabular}
+\vskip0.7em
+\textbf{Hypotheses:} larger R and W $\Rightarrow$ fewer stale reads, but higher latency and lower availability. After healing, the store matches the declared rule.
+\end{columns}
+\end{frame}
+
+% ================================================================== 9. E1
+\begin{frame}{E1 results: concurrent writes}
+\centering
+\includegraphics[height=4.0cm]{../results/plots/e1_concurrent_versions.png}
+\vskip0.5em
+\small
+\begin{itemize}\setlength\itemsep{0.3em}
+  \item \good{Detection is exact}: $K$ concurrent writers $\Rightarrow$ $K$ versions kept, and an R = W = 2 read returned all of them, for every $K$ up to 16.
+  \item \hl{Small quorums hide part of a conflict}: with 4 writers, R1W1 reads returned \textbf{1.5 of 4} versions on average and never all 4. Every R + W $>$ N setting returned all 4 in 30 / 30 trials.
+  \item The missing versions still exist on other replicas and appear on a later read, so the client may have to merge again.
+\end{itemize}
+\end{frame}
+
+% ================================================================== 10. E2
+\begin{frame}{E2 results: partition, reconnect, verify}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\small\textbf{During the partition: availability}\\[0.5em]
+\centering
+\begin{tikzpicture}[x=0.78cm,y=0.85cm]
+  \node[font=\small\bfseries] at (1,1.3) {Reads: R =};
+  \node[font=\small\bfseries] at (5,1.3) {Writes: W =};
+  \foreach \i in {1,2,3} {
+    \node[font=\small,color=muted] at (\i-1,0.78) {\i};
+    \node[font=\small,color=muted] at (\i+3,0.78) {\i};
+  }
+  \node[font=\small,anchor=east,align=right] at (-0.6,0) {minority\\[-0.2em]{\scriptsize\color{muted}\{n1\}}};
+  \node[font=\small,anchor=east,align=right] at (-0.6,-1) {majority\\[-0.2em]{\scriptsize\color{muted}\{n2, n3\}}};
+  \node[ok] at (0,0) {\yes}; \node[no] at (1,0) {\nope}; \node[no] at (2,0) {\nope};
+  \node[ok] at (4,0) {\yes}; \node[no] at (5,0) {\nope}; \node[no] at (6,0) {\nope};
+  \node[ok] at (0,-1) {\yes}; \node[ok] at (1,-1) {\yes}; \node[no] at (2,-1) {\nope};
+  \node[ok] at (4,-1) {\yes}; \node[ok] at (5,-1) {\yes}; \node[no] at (6,-1) {\nope};
+\end{tikzpicture}
+\vskip0.3em
+{\scriptsize\color{muted}Each cell is 150 operations: \good{\yes}\,= all succeeded, \bad{\nope}\,= all failed.}
+\vskip0.6em
+\raggedright
+\begin{itemize}\setlength\itemsep{0.25em}
+  \item A side works \hl{exactly when} it can reach R (or W) replicas: minority 1, majority 2, nobody 3.
+  \item \hl{R2W2} is the only setting that is consistent \emph{and} available on the majority.
+  \item A failed operation costs the full 305 ms deadline.
+\end{itemize}
+\column{0.46\textwidth}
+\small\textbf{After reconnecting: the declared rule}
+\vskip0.6em
+\begin{itemize}\setlength\itemsep{0.55em}
+  \item \good{The rule held in all 45 trials}: every replica ended with one version equal to \texttt{base} $\cup$ every item written on either side.
+  \item \good{Every acknowledged write survived} in all 45 trials.
+  \item Replicas converged \textbf{0.35--0.5 s} after healing, through anti-entropy.
+  \item Before merging, a read saw \textbf{2 to 20 concurrent versions}, depending on R and W (see the last slide).
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% ================================================================== 11. E3
+\begin{frame}{E3 results: stale reads and latency}
+\begin{columns}[T]
+\column{0.33\textwidth}
+\centering
+\includegraphics[height=4.3cm]{../results/plots/e3_stale_reads.png}
+\column{0.65\textwidth}
+\centering
+\includegraphics[height=4.3cm]{../results/plots/e3_latency.png}
+\end{columns}
+\vskip0.6em
+\small
+\begin{itemize}\setlength\itemsep{0.25em}
+  \item \good{0\% stale reads for every R + W $>$ N}: we observed the overlap guarantee directly.
+  \item Settings with R + W $\leq$ N do go stale: \bad{9.4\%} at R1W1, 0.39\% at R1W2, 1.2\% at R2W1.
+  \item Each extra replica waited on costs about one network round trip: p50 \textbf{0.4 $\to$ 15 $\to$ 24 ms} for R or W = 1, 2, 3.
+\end{itemize}
+\end{frame}
+
+% ================================================================== 12. Hypotheses, observations, conclusion
+\begin{frame}{Hypotheses vs results, and what else we observed}
+\begin{columns}[T]
+\column{0.49\textwidth}
+\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{4.1cm}l@{}}
+\toprule
+Hypothesis & Result\\\midrule
+Larger R/W: fewer stale reads & \good{confirmed}\\
+Larger R/W: higher latency & \good{confirmed}\\
+Larger R/W: less available in a partition & \good{confirmed}\\
+Converges to the declared rule & \good{confirmed} (45/45)\\
+Smaller R/W: more conflicting versions & {\color{orange}\textbf{partly wrong}}\\\bottomrule
+\end{tabular}
+\vskip0.8em
+\callout{soft}{accent!50}{\textbf{Conclusion:} R and W are a real, measurable dial between consistency, latency and availability. \hl{R2W2} balances them, and version histories plus union merge lose nothing.}
+\column{0.47\textwidth}
+\small
+\textbf{Observations beyond the hypotheses}
+\begin{itemize}\setlength\itemsep{0.45em}
+  \item \hl{``Failed'' writes survive.} The coordinator had already stored them and never rolls back, so they reappear after healing (10--20 items per trial). \emph{``Failed'' means ``outcome unknown''.}
+  \item \hl{A large W does not prevent divergence}, for the same reason. That is why the last hypothesis is only partly right.
+  \item \hl{Sibling explosion.} When reads fail, every write is based on the same old read, so all of them are concurrent: 11--20 siblings after healing, merged in one step.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\end{document}

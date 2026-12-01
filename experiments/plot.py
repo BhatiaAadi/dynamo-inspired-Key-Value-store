@@ -183,18 +183,38 @@ def e2(md):
         avail[k].append(int(x["ok"]))
         lat[k].append(float(x["latency_ms"]))
 
-    fig, axes = plt.subplots(1, 2, figsize=(10, 3.6), sharey=True)
-    xs = list(range(len(QUORUMS)))
-    for ax, op, title in ((axes[0], "get", "Read success during partition"),
-                          (axes[1], "put", "Write success during partition")):
-        mino = [100 * st.mean(avail[(r, w, "minority", op)]) for r, w in QUORUMS]
-        majo = [100 * st.mean(avail[(r, w, "majority", op)]) for r, w in QUORUMS]
-        bars(ax, xs, [("minority side {n1}", mino, S1), ("majority side {n2, n3}", majo, S2)], mark_zero=True)
-        ax.set_xticks(xs, [f"R{r}\nW{w}" for r, w in QUORUMS])
-        ax.set_title(title)
-        ax.set_ylim(0, 108)
-    axes[0].set_ylabel("operations succeeded (%)")
-    axes[0].legend(loc="upper center", bbox_to_anchor=(1.05, -0.2), ncol=2)
+    # Availability is all-or-nothing per cell, so a grid of outcomes says more than bars.
+    # Reads depend only on R and writes only on W, so each cell pools the 3 settings of the
+    # other quorum.
+    by_q = defaultdict(list)
+    for x in ops:
+        q = int(x["R"]) if x["op"] == "get" else int(x["W"])
+        by_q[(x["side"], x["op"], q)].append(int(x["ok"]))
+    fig, ax = plt.subplots(figsize=(7.2, 2.6))
+    ax.set_xlim(-0.6, 7.6)
+    ax.set_ylim(-1.7, 1.3)
+    ax.axis("off")
+    for col0, op, head in ((0, "get", "Reads: R ="), (4, "put", "Writes: W =")):
+        ax.text(col0 + 1, 1.05, head, ha="center", va="center", fontsize=11, fontweight="bold")
+        for q in (1, 2, 3):
+            ax.text(col0 + q - 1, 0.62, str(q), ha="center", va="center", fontsize=10, color=INK2)
+            for row, side in ((0, "minority"), (-1, "majority")):
+                vals = by_q[(side, op, q)]
+                rate = sum(vals) / len(vals)
+                okc, badc = "#0f8a5f", "#c0392b"
+                face = "#e3f4ec" if rate == 1 else ("#fbe7e5" if rate == 0 else "#fdf3d8")
+                ax.add_patch(plt.Rectangle((col0 + q - 1.45, row - 0.42), 0.9, 0.84, facecolor=face,
+                                           edgecolor=SURFACE, linewidth=2))
+                label = "\u2713" if rate == 1 else ("\u2717" if rate == 0 else f"{100 * rate:.0f}%")
+                ax.text(col0 + q - 1, row, label, ha="center", va="center", fontsize=15, fontweight="bold",
+                        color=okc if rate == 1 else (badc if rate == 0 else INK))
+    for row, side, nodes in ((0, "minority", "{n1}"), (-1, "majority", "{n2, n3}")):
+        ax.text(-0.6, row + 0.1, side, ha="right", va="center", fontsize=10)
+        ax.text(-0.6, row - 0.18, nodes, ha="right", va="center", fontsize=8, color=INK2)
+    n = len(by_q[("minority", "get", 1)])
+    ax.text(3, -1.55, f"Each cell is {n} operations during the partition: \u2713 = all succeeded, "
+            "\u2717 = all failed", ha="center", va="center", fontsize=8.5, color=INK2)
+    ax.set_title("Availability during a partition", fontsize=11, fontweight="bold", pad=2)
     save(fig, "e2_availability.png")
 
     md.append("## E2: partition {n1} | {n2, n3}, divergent writes, heal, verify\n")

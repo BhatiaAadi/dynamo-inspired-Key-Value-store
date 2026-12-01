@@ -137,17 +137,25 @@ def test_readme_demo_then_more_majority_writes_loses_nothing(cluster):
     assert p.ok and policy.as_set(val) == {"milk", "eggs", "jam", "bread", "x"}
 
 
-def test_reused_dot_is_rejected_not_silently_dropped(cluster):
-    # Regression (code review): a second write carrying an existing dot used to be acked
-    # and then discarded. Sessions now get unique actors, and the coordinator refuses reuse.
-    a = KVClient(cluster.addrs, client_id="app")
-    b = KVClient(cluster.addrs, client_id="app")
-    assert a.actor != b.actor                       # restarted client = new actor
-    assert a.put("k", "v1", w=3, node="n1").ok
-    b.actor = a.actor                               # force the collision
-    p = b.put("k", "v2", w=3, node="n1")
-    assert not p.ok and "already used" in p.error
-    assert [v.value for v in a.get("k", r=3).versions] == ["v1"]
+def test_two_clients_through_the_same_node_are_both_kept(cluster):
+    # The classic vector-clock pitfall: both writes are stamped by n2 from the same read.
+    base = KVClient(cluster.addrs, client_id="base")
+    base.put("k", "v0", w=3, node="n2")
+    ctx = base.get("k", r=3).context
+    alice = KVClient(cluster.addrs, client_id="alice").put("k", "alice", context=ctx, w=3, node="n2")
+    bob = KVClient(cluster.addrs, client_id="bob").put("k", "bob", context=ctx, w=3, node="n2")
+    assert alice.version.node == bob.version.node == "n2"
+    assert sorted(v.value for v in base.get("k", r=3).versions) == ["alice", "bob"]
+
+
+def test_each_node_keeps_a_size_3_vector_clock(cluster):
+    c = KVClient(cluster.addrs)
+    for node in ("n1", "n2", "n3"):
+        assert c.put("k", node, w=3, node=node).ok
+    from kvstore.cluster import cluster_admin_inspect
+    _, clocks = cluster_admin_inspect(cluster.addrs, "k", with_clocks=True)
+    for clock in clocks.values():
+        assert set(clock) <= {"n1", "n2", "n3"} and all(v >= 1 for v in clock.values())
 
 
 def test_local_cluster_does_not_touch_cli_cluster_file(cluster):

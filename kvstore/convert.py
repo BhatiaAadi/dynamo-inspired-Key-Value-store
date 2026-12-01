@@ -3,23 +3,23 @@
 from __future__ import annotations
 
 from .gen import kv_pb2
-from .vclock import DotSet, Version
+from .vclock import Version
 
 
-def dots_to_pb(ds: DotSet) -> kv_pb2.DotSet:
-    return kv_pb2.DotSet(actors={a: kv_pb2.ActorDots(base=b, extras=sorted(x)) for a, (b, x) in ds.items()})
+def clock_to_pb(clock: dict[str, int]) -> kv_pb2.VectorClock:
+    return kv_pb2.VectorClock(entries=clock)
 
 
-def dots_from_pb(msg: kv_pb2.DotSet) -> DotSet:
-    return DotSet({a: (d.base, frozenset(d.extras)) for a, d in msg.actors.items()})
+def clock_from_pb(msg: kv_pb2.VectorClock) -> dict[str, int]:
+    return dict(msg.entries)
 
 
 def version_to_pb(v: Version) -> kv_pb2.Version:
-    return kv_pb2.Version(value=v.value, seen=dots_to_pb(v.seen), actor=v.actor, counter=v.counter)
+    return kv_pb2.Version(value=v.value, context=clock_to_pb(v.context), node=v.node, counter=v.counter)
 
 
 def version_from_pb(msg: kv_pb2.Version) -> Version:
-    return Version(msg.value, msg.actor, msg.counter, dots_from_pb(msg.seen))
+    return Version(msg.value, msg.node, msg.counter, clock_from_pb(msg.context))
 
 
 def versions_to_pb(vs) -> list[kv_pb2.Version]:

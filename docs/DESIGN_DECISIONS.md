@@ -55,64 +55,73 @@ OR-Set CRDT, which is outside our scope. Our store has no delete operation.
 
 ---
 
-## D3. Versions record exactly which writes their writer had read
+## D3. Vector clocks of size 3 (one entry per node), with each version's creating event
 
-Every version carries two things:
-- a **dot** `(actor, n)`: the client session that wrote it and that session's n-th write
-  to this key. The actor is the client id plus a random per-session suffix, so a restarted
-  client never reuses a dot.
-- a **seen set**: the exact set of dots the writer had read, directly or transitively,
-  before writing.
+**Each node keeps a vector clock** with one entry per node, so a vector of size 3. This is
+its local view of global logical time, as in the textbook (Fidge/Mattern) vector clock:
+- when a node coordinates a write, it ticks its own entry: `V[n2] += 1`;
+- when it receives versions from another node, it merges their clocks: `V = max(V, received)`.
 
-**A supersedes B iff B's dot is in A's seen set**, meaning A's writer had read B. Anything
-else is concurrent and both are kept. A read returns the surviving versions plus the union
-of their histories (seen set + own dot). The client passes that back as the seen set of its
-next write.
+**Every stored version carries:**
+- a **context**: the vector clock the client had read before writing, i.e. which versions
+  this write is based on;
+- its **creating event**, also called the **dot**: the coordinating node and its logical
+  time at that moment, e.g. `n2#7`.
 
-The seen set is stored compactly per actor as a contiguous run `1..base` plus a short list
-of extra counters above it. When one session writes a key in sequence, which is the normal
-case, there are no extras, and the set is exactly an ordinary vector-clock entry. Extras
-appear only around partitions and concurrent writes.
+The version's full vector clock is the context with that event applied, for example
+`{n1:2, n2:7}`. That is the size-3 vector shown on every version.
 
-This design took three attempts. Each earlier one silently lost writes in a specific
-scenario, and each is now a regression test.
+**Rule:** version A supersedes version B iff A's context already contains B's creating
+event (`A.context[B.node] ≥ B.counter`). Otherwise they are concurrent and both are kept.
+In almost every case this gives the same answer as comparing the two full clocks entry by
+entry (`≤` in every entry means older).
 
-**Rejected (1): node-id actors**, where the coordinator increments its own entry, as in
-the original Dynamo paper. Two clients that write the same key **concurrently through the
-same coordinator** can't be told apart: the coordinator either gives both writes the same
-clock or makes one look newer, and either way one write is silently discarded. Riak hit
-exactly this problem.
+**Why each version also records its creating event:** comparing only full clocks fails in
+one case, two clients writing **through the same node from the same read**:
 
-**Rejected (2): plain per-client vector clocks** (`new = read clock ⊔ {client: counter+1}`).
-One client that writes once on each side of a partition gets `{c:2}` and `{c:3}`. The
-second looks newer, so the first is dropped, even though the second write was based on a
-read that never contained the first. Our own tests caught this.
+```
+Alice and Bob both read {n2:1}, then both write through n2
+Alice → n2 ticks to 2 → {n2:2}
+Bob   → n2 ticks to 3 → {n2:3}
+plain comparison: {n2:2} ≤ {n2:3}, so Alice's write looks older and is DELETED
+our rule: Bob's context {n2:1} does not contain n2#2, so the two are CONCURRENT, keep both
+```
 
-**Rejected (3): a dot plus a max-counter context** (`A supersedes B iff
-A.context[B.actor] ≥ B.n`). This fixed (2), but a code review found a deeper case: a counter
-of 4 claims "I've read writes 1 to 4", and that isn't true when writes 2 and 3 were made on
-the other side of a partition. In the README demo plus one more majority-side add, `eggs`
-and `jam` vanished after the partition healed. In general, a counter can't represent a
-history with gaps. An exact seen set can.
+This is the known weakness of Dynamo's original vector clocks. The fix of keeping the
+creating event next to the context is called a *dotted version vector* (Preguiça et al.,
+2010). Riak, a production Dynamo-style store, uses it. The vector stays size 3.
 
-**Why it's easy to defend:** goals 3 and 4 require every concurrent write to be detected
-and kept. With an exact seen set this holds by definition: **a version is discarded only
-if a later writer had actually read it.** Tests:
-- `test_reading_a_later_write_does_not_imply_reading_earlier_ones`
-- `test_readme_demo_plus_one_more_majority_add`
-- `test_readme_demo_then_more_majority_writes_loses_nothing` (on a live cluster)
-- `test_reused_dot_is_rejected_not_silently_dropped`
+**One more rule makes it airtight:** when a node replicates a write, it sends the key's
+**whole current set of versions**, not just the new one. The node ticks its clock and
+stores the version under one lock. So any replica that has `n2#7` also has every
+still-live version n2 created before it. A client's context `{n2:7}` therefore never claims
+an event it didn't actually see.
 
-As a safety net, the coordinator also refuses a write that reuses an existing dot for a
-different value.
+**How we got here.** The design took three attempts. Each earlier one lost writes in a
+specific test, and each is now a regression test:
+1. **Plain vector clocks, compared entry by entry.** These lose the concurrent
+   same-node write above.
+2. **One entry per client instead of per node.** This failed when one client wrote on
+   both sides of a partition. A code review then found that a counter like `c:4` also
+   claims writes 2 and 3 were seen, even when they were made across a partition.
+3. **Exact per-client "seen sets".** These were correct, but they aren't the size-N
+   vector clock the course expects, and they grow with the number of clients.
 
-**Cost:**
-- The seen set has one entry per client session that has written the key, plus extras for
-  writes made without reading each other. That is small at our scale.
-- Real systems keep this bounded by generating dots on the replicas: a server-side
-  dotted version vector, as in Riak 2.0, where every node holds a contiguous history of its
-  own dots. We kept client-generated dots because they make the "who had read what"
-  question explicit and easy to test.
+The final design keeps the **textbook size-3 vector** and gets correctness from the
+creating event plus whole-set replication.
+
+**Tests:**
+- `test_two_writes_through_the_same_node_from_the_same_read_are_concurrent`, which also
+  asserts that plain comparison gets this case wrong;
+- `test_two_clients_through_the_same_node_are_both_kept`, on a live cluster;
+- `test_readme_demo_plus_one_more_majority_add`;
+- `test_readme_demo_then_more_majority_writes_loses_nothing`;
+- `test_each_node_keeps_a_size_3_vector_clock`.
+
+**Cost:** fixed and tiny: 3 counters per version plus one node id and counter. A node's
+clock is in memory, so a crashed and restarted node would start from 0. It catches up
+through anti-entropy, which merges peers' clocks into its own. Our experiments never crash
+nodes (D12).
 
 ---
 
@@ -208,13 +217,14 @@ obviously correct. Merkle trees only become necessary at scale.
 
 ## D10. What "stale read" means and how we measure it
 
-A read is **stale** if none of the versions it returns has, in its history, the **latest
-write acknowledged to the writer before the read began**. A version's history is its own
-dot plus its seen set (D3). The harness records the dot of each acknowledged write (the
-"oracle"), and every reader snapshots it just before sending its get.
+A read is **stale** if none of the versions it returns has, in its vector clock, the
+**latest write acknowledged to the writer before the read began**. That is, no returned
+clock contains that write's creating event (D3). The harness records the creating event of
+each acknowledged write (the "oracle"), and every reader snapshots it just before sending
+its get.
 
 **Why this definition:** it is the standard reading of "the read did not see a completed
-write", and it uses causality (each version's history) rather than comparing values. A
+write", and it uses causality (vector clocks) rather than comparing values. A
 write still in flight at the moment of the read doesn't count against the store, because
 no system can be expected to return a write that hasn't completed yet.
 
@@ -245,7 +255,7 @@ deadline (300 ms). We report the success percentage per side of the partition an
 
 Python 3.13, gRPC + Protocol Buffers (versions pinned in `requirements.txt`), matplotlib
 for plots, and pytest. These are standard libraries only. The replica nodes, vector
-clocks (exact causal histories), quorum coordination, client library, partition injection and harness are all our
+clocks, quorum coordination, client library, partition injection and harness are all our
 own code.
 
 ---

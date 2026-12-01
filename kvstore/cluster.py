@@ -140,11 +140,14 @@ def cluster_admin_partition(addrs: dict[str, str], groups):
         _admin_stub(addr).SetPartition(kv_pb2.SetPartitionRequest(blocked_peers=blocked))
 
 
-def cluster_admin_inspect(addrs: dict[str, str], key: str):
-    out = {}
+def cluster_admin_inspect(addrs: dict[str, str], key: str, with_clocks: bool = False):
+    """Each replica's local versions of ``key`` (and, optionally, each node's own vector clock)."""
+    out, clocks = {}, {}
     for nid, addr in addrs.items():
-        out[nid] = versions_from_pb(_admin_stub(addr).Inspect(kv_pb2.InspectRequest(key=key)).versions)
-    return out
+        resp = _admin_stub(addr).Inspect(kv_pb2.InspectRequest(key=key))
+        out[nid] = versions_from_pb(resp.versions)
+        clocks[nid] = dict(resp.node_clock.entries)
+    return (out, clocks) if with_clocks else out
 
 
 def main():

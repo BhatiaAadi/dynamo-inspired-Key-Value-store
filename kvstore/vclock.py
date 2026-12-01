@@ -1,19 +1,24 @@
-"""Versions, causal history and sibling-set maintenance.
+"""Vector clocks of size N (one entry per node) and sibling-set maintenance.
 
-Every stored version is identified by a *dot* ``(actor, n)``: the client session that wrote
-it and that session's n-th write to this key. Each version also records ``seen``: the exact
-set of dots its writer had read (transitively) before writing.
+Each node n_i keeps a vector clock V_i with one entry per node: its local view of global
+logical time. When n_i coordinates a write it ticks its own entry, V_i[n_i] += 1. Whenever
+it receives versions from another node it merges their clocks into V_i.
 
-    A supersedes B   iff   B.dot is in A.seen        ("A's writer had read B")
+Every stored version carries:
+  * ``context``: the vector clock the client had read before writing, i.e. which writes
+    the new value is based on;
+  * a *dot* ``(node, counter)``: the event that created the version, i.e. node n_i at
+    logical time V_i[n_i].
 
-Anything else is concurrent and both are kept. Because ``seen`` is an exact set of dots and
-not a per-actor maximum, reading dot (c, 4) does NOT imply having read (c, 2) or (c, 3):
-those may have been written on the other side of a partition. See
-docs/DESIGN_DECISIONS.md (D3) for the history of this design.
+Its full vector clock is ``context`` with the dot applied, a vector of size <= N.
 
-``DotSet`` stores the set compactly per actor as a contiguous prefix ``1..base`` plus a
-small set of extra counters above it. In the common case (one session writing a key in
-sequence) every set is a pure prefix, i.e. an ordinary vector-clock entry.
+Version A supersedes version B iff  A.context[B.node] >= B.counter,  meaning B's creating
+event is in A's causal past. Otherwise the two are concurrent and both are kept.
+
+Why the dot: comparing only full clocks would treat two writes coordinated by the same node
+from the same read, ({n2:2} and {n2:3}), as ordered, and silently drop the first. Comparing
+one version's *context* against the other's *dot* tells them apart. This is the "dotted
+version vector" refinement of Dynamo's vector clocks (Preguica et al., 2010; used by Riak).
 """
 
 from __future__ import annotations
@@ -21,78 +26,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
+Clock = dict[str, int]
 Dot = tuple[str, int]
-
-
-class DotSet:
-    """Immutable set of dots: actor -> (base, extras) meaning {1..base} ∪ extras."""
-
-    __slots__ = ("_e",)
-
-    def __init__(self, entries: dict[str, tuple[int, frozenset[int]]] | None = None):
-        self._e = {}
-        for actor, (base, extras) in (entries or {}).items():
-            base, extras = _normalize(base, extras)
-            if base or extras:
-                self._e[actor] = (base, extras)
-
-    @classmethod
-    def of(cls, *dots: Dot) -> "DotSet":
-        out = cls()
-        for d in dots:
-            out = out.add(d)
-        return out
-
-    def contains(self, dot: Dot) -> bool:
-        actor, n = dot
-        base, extras = self._e.get(actor, (0, frozenset()))
-        return n <= base or n in extras
-
-    def add(self, dot: Dot) -> "DotSet":
-        actor, n = dot
-        base, extras = self._e.get(actor, (0, frozenset()))
-        return DotSet({**self._e, actor: (base, extras | {n})})
-
-    def union(self, *others: "DotSet") -> "DotSet":
-        merged = dict(self._e)
-        for o in others:
-            for actor, (b, x) in o._e.items():
-                b0, x0 = merged.get(actor, (0, frozenset()))
-                merged[actor] = (max(b0, b), x0 | x)
-        return DotSet(merged)
-
-    def max_counter(self, actor: str) -> int:
-        base, extras = self._e.get(actor, (0, frozenset()))
-        return max([base, *extras])
-
-    def items(self):
-        return self._e.items()
-
-    def __eq__(self, other):
-        return isinstance(other, DotSet) and self._e == other._e
-
-    def __hash__(self):
-        return hash(tuple(sorted((a, b, tuple(sorted(x))) for a, (b, x) in self._e.items())))
-
-    def __bool__(self):
-        return bool(self._e)
-
-    def __repr__(self):
-        parts = []
-        for a, (b, x) in sorted(self._e.items()):
-            s = f"1..{b}" if b > 1 else ("1" if b == 1 else "")
-            if x:
-                s = ",".join(filter(None, [s, *map(str, sorted(x))]))
-            parts.append(f"{a}:{{{s}}}")
-        return "{" + ", ".join(parts) + "}"
-
-
-def _normalize(base: int, extras) -> tuple[int, frozenset[int]]:
-    extras = set(n for n in extras if n > base)
-    while base + 1 in extras:
-        base += 1
-        extras.discard(base)
-    return base, frozenset(extras)
 
 
 class Order(Enum):
@@ -102,25 +37,60 @@ class Order(Enum):
     CONCURRENT = "concurrent"
 
 
-@dataclass(frozen=True)
+def compare(a: Clock, b: Clock) -> Order:
+    """Classic vector-clock comparison."""
+    a_le_b = all(v <= b.get(k, 0) for k, v in a.items())
+    b_le_a = all(v <= a.get(k, 0) for k, v in b.items())
+    if a_le_b and b_le_a:
+        return Order.EQUAL
+    if a_le_b:
+        return Order.BEFORE
+    if b_le_a:
+        return Order.AFTER
+    return Order.CONCURRENT
+
+
+def merge(*clocks: Clock) -> Clock:
+    """Pointwise maximum."""
+    out: Clock = {}
+    for c in clocks:
+        for k, v in c.items():
+            if v > out.get(k, 0):
+                out[k] = v
+    return out
+
+
+@dataclass(frozen=True, eq=False)
 class Version:
     value: str
-    actor: str
-    counter: int
-    seen: DotSet = field(default_factory=DotSet)
+    node: str           # dot: node whose event created this version ...
+    counter: int        # ... and that node's logical time at the event
+    context: Clock = field(default_factory=dict)
 
     @property
     def dot(self) -> Dot:
-        return (self.actor, self.counter)
+        return (self.node, self.counter)
 
     @property
-    def history(self) -> DotSet:
-        """Every write this version reflects, itself included."""
-        return self.seen.add(self.dot)
+    def clock(self) -> Clock:
+        """Full vector clock: the context plus this version's own event."""
+        return merge(self.context, {self.node: self.counter})
+
+    def __eq__(self, other):
+        return isinstance(other, Version) and self.dot == other.dot and self.value == other.value
+
+    def __hash__(self):
+        return hash(self.dot)
+
+
+def covers(clock: Clock, dot: Dot) -> bool:
+    """True if the event ``dot`` is in the causal past described by ``clock``."""
+    node, n = dot
+    return clock.get(node, 0) >= n
 
 
 def supersedes(a: Version, b: Version) -> bool:
-    return a.dot != b.dot and a.seen.contains(b.dot)
+    return a.dot != b.dot and covers(a.context, b.dot)
 
 
 def relation(a: Version, b: Version) -> Order:
@@ -133,17 +103,17 @@ def relation(a: Version, b: Version) -> Order:
     return Order.CONCURRENT
 
 
-def context_of(versions) -> DotSet:
-    """The context a client holds after reading ``versions``: all of their histories."""
-    return DotSet().union(*(v.history for v in versions))
+def context_of(versions) -> Clock:
+    """The context a client holds after reading ``versions``: the merge of their clocks."""
+    return merge(*(v.clock for v in versions))
 
 
 def reconcile(versions) -> list[Version]:
     """Reduce a collection of versions to its sibling set.
 
-    A version is dropped only when another version's writer had read it (it is causally
-    obsolete). Duplicates (same dot) collapse. Concurrent versions are all kept, so no
-    write that has not been superseded is ever discarded.
+    A version is dropped only when another version's context contains its creating event
+    (it is causally obsolete). Duplicates (same dot) collapse. Concurrent versions are all
+    kept, so no write that has not been superseded is ever discarded.
     """
     unique: dict[Dot, Version] = {}
     for v in versions:

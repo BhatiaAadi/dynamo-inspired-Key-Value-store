@@ -7,14 +7,14 @@ Every value is read as a set of items:
 Resolving concurrent versions yields the sorted union of their sets, encoded as a JSON
 array. The policy is commutative, associative and idempotent, so every replica and every
 client that resolves the same siblings gets the same answer, in any order, any number of
-times. See docs/DESIGN_DECISIONS.md (D1).
+times.
 """
 
 from __future__ import annotations
 
 import json
 
-from .vclock import DotSet, Version, context_of
+from .vclock import Clock, Version, context_of
 
 POLICY_NAME = "set-union"
 
@@ -33,10 +33,10 @@ def encode(items: set[str] | list[str]) -> str:
     return json.dumps(sorted(set(items)))
 
 
-def resolve(versions: list[Version]) -> tuple[str, DotSet]:
+def resolve(versions: list[Version]) -> tuple[str, Clock]:
     """Return (resolved value, context covering every input version)."""
     if not versions:
-        return encode(set()), DotSet()
+        return encode(set()), {}
     items: set[str] = set()
     for v in versions:
         items |= as_set(v.value)
