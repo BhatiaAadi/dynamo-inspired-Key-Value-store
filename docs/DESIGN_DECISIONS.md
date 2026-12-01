@@ -250,38 +250,6 @@ own code.
 
 ---
 
-## Likely eval questions and short answers
-
-**Why does R + W > N prevent stale reads?** Any R replicas and any W replicas must share at
-least one node (pigeonhole: R + W > N). The read quorum therefore always contains a replica
-that has the latest acknowledged write, and the coordinator returns the maximal version.
-Our E3 measures 0 % stale reads on every R + W > N cell.
-
-**Then why ever pick R + W ≤ N?** Latency and availability. A small R or W means waiting
-for fewer (and faster) replies, and the operation keeps working when fewer replicas are
-reachable. E3 shows the latency cost and E2 shows the availability cost.
-
-**Why do the R = 3 or W = 3 settings fail on both sides of the partition?** No side can
-reach 3 replicas. Strict quorums (D4) trade availability for the overlap guarantee.
-
-**How do you know two writes are concurrent and not just close in time?** Concurrency is
-decided by causal history, not time. A and B are concurrent exactly when neither one's seen
-set contains the other's dot, which means neither writer had read the other's write.
-
-**A client was told its write failed, yet the item is in the final value. Bug?** No. The
-coordinator stored it before the quorum failed, and Dynamo-style stores don't roll back
-(D5). The guarantee is that acknowledged writes are never lost. A failed write means
-"unknown outcome", not "did not happen". We measure and report this effect.
-
-**Why not last-writer-wins?** It drops data, and it depends on synchronised clocks. See D1.
-
-**Isn't union merge wrong for deletes?** Yes. Removed items can come back (D1). The fix is
-an OR-Set CRDT with tombstones, and we name it as future work.
-
-**Why is your partition "real" if everything is on one machine?** A partition is a
-property of message delivery, not of physical machines. Messages across the cut are
-dropped, both sides keep serving and accepting writes, and clients on each side reach only
-their own side (D7).
 
 **What happens if a coordinator fails mid-write?** Not covered: our experiments partition
 nodes but never crash them. With strict quorums, the client sees a failure or timeout and
