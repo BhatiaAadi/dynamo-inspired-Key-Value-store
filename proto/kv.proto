@@ -1,0 +1,152 @@
+syntax = "proto3";
+
+package kv;
+
+// A set of dots (writes), per actor: the counters 1..base plus the listed extras.
+// This is an exact causal history; see docs/DESIGN_DECISIONS.md (D3).
+message ActorDots {
+  uint64 base = 1;
+  repeated uint64 extras = 2;
+}
+
+message DotSet {
+  map<string, ActorDots> actors = 1;
+}
+
+// One stored version of a key. A key may hold several concurrent versions (siblings).
+// (actor, counter) is the version's dot: which client session wrote it, and that session's
+// n-th write to this key. seen is the exact set of writes the writer had read beforehand.
+// Version A supersedes B iff B's dot is in A.seen.
+message Version {
+  string value = 1;
+  DotSet seen = 2;
+  string actor = 3;
+  uint64 counter = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Client-facing API. Any node can coordinate any request (every node is a replica).
+// ---------------------------------------------------------------------------
+service KV {
+  rpc Get(GetRequest) returns (GetResponse);
+  rpc Put(PutRequest) returns (PutResponse);
+}
+
+message GetRequest {
+  string key = 1;
+  uint32 r = 2;            // read quorum chosen by the client for this request
+  string client_id = 3;
+}
+
+message GetResponse {
+  bool ok = 1;                 // false when fewer than R replicas answered before the deadline
+  repeated Version versions = 2; // all concurrent versions found; >1 means a conflict
+  DotSet context = 3;          // union of the returned versions' histories; pass back on the next put
+  uint32 replies = 4;          // replicas (incl. coordinator) that answered before returning
+  string error = 5;
+}
+
+message PutRequest {
+  string key = 1;
+  Version version = 2;     // the new version (value, seen, dot), built by the client library
+  uint32 w = 3;            // write quorum chosen by the client for this request
+  string client_id = 4;
+}
+
+message PutResponse {
+  bool ok = 1;          // false when fewer than W replicas acknowledged before the deadline
+  uint32 acks = 2;      // acknowledgements received (incl. coordinator's local write)
+  string error = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Node-to-node API.
+// ---------------------------------------------------------------------------
+service Replica {
+  // Merge the given versions of a key into the local store.
+  rpc Replicate(ReplicateRequest) returns (ReplicateResponse);
+  // Return the local versions of a key.
+  rpc Fetch(FetchRequest) returns (FetchResponse);
+  // Return every key's versions (used by anti-entropy).
+  rpc FetchAll(FetchAllRequest) returns (FetchAllResponse);
+}
+
+message ReplicateRequest {
+  string from_node = 1;
+  string key = 2;
+  repeated Version versions = 3;
+}
+
+message ReplicateResponse {
+  bool ok = 1;
+}
+
+message FetchRequest {
+  string from_node = 1;
+  string key = 2;
+}
+
+message FetchResponse {
+  bool ok = 1;
+  repeated Version versions = 2;
+}
+
+message FetchAllRequest {
+  string from_node = 1;
+}
+
+message KeyVersions {
+  string key = 1;
+  repeated Version versions = 2;
+}
+
+message FetchAllResponse {
+  bool ok = 1;
+  repeated KeyVersions items = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Test-harness control. Not used by normal clients.
+// ---------------------------------------------------------------------------
+service Admin {
+  // Drop all node-to-node traffic to and from the listed peers. Empty list = healed.
+  rpc SetPartition(SetPartitionRequest) returns (AdminResponse);
+  // Artificial one-way delay added to every outgoing node-to-node message.
+  rpc SetDelay(SetDelayRequest) returns (AdminResponse);
+  // Turn background anti-entropy on or off.
+  rpc SetAntiEntropy(SetAntiEntropyRequest) returns (AdminResponse);
+  // Local versions of one key, bypassing quorum logic (for verification).
+  rpc Inspect(InspectRequest) returns (InspectResponse);
+  // Drop all stored data (between experiment runs).
+  rpc Reset(ResetRequest) returns (AdminResponse);
+}
+
+message SetPartitionRequest {
+  repeated string blocked_peers = 1;
+}
+
+message SetDelayRequest {
+  double base_ms = 1;
+  double jitter_ms = 2;
+}
+
+message SetAntiEntropyRequest {
+  bool enabled = 1;
+  double interval_s = 2;
+}
+
+message InspectRequest {
+  string key = 1;
+}
+
+message InspectResponse {
+  string node_id = 1;
+  repeated Version versions = 2;
+}
+
+message ResetRequest {}
+
+message AdminResponse {
+  bool ok = 1;
+  string node_id = 2;
+}

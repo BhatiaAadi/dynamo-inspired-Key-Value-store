@@ -1,0 +1,6 @@
+grpcio==1.85.4
+grpcio-tools==1.85.4
+matplotlib==3.11.2
+numpy==2.5.5
+protobuf==7.36.2
+pytest==9.2.0

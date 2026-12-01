@@ -1,0 +1,9 @@
+[project]
+name = "kvstore"
+version = "0.1.0"
+description = "Dynamo-inspired replicated key-value store with client-chosen quorums"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
